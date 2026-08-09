@@ -1,199 +1,165 @@
-/**
- * FileDL Proxy — Cloudflare Worker
- * /cloud/ aur /drive/ dono ke liye same logic:
- * ScraperAPI se HTML fetch karo, <a> tags extract karo
- */
+// Cloudflare Worker script to scrape video data from xbaaz.com
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    const targetUrl = url.searchParams.get('url');
 
-const SCRAPERAPI_KEY_ENV = "2ce2548f2691683b0d0621a837b445bf";
-const SCRAPERAPI_URL = "https://api.scraperapi.com";
-
-const BUTTON_PRIORITY = ["button2", "button", "button1", "button4"];
-
-// Label se best link choose karne ke liye priority keywords
-const LABEL_PRIORITY = [
-  "cloud direct", "fastdirect", "direct download",
-  "hubcloud", "gdflix", "pixeldrain",
-  "mediafire", "gofile", "telegram"
-];
-
-// Ye links skip karo
-const SKIP_DOMAINS = ["t.me", "login", "gdflix"];
-
-// ── ScraperAPI fetch ──────────────────────────────────────────
-
-async function scraperFetch(targetUrl) {
-  const params = new URLSearchParams({
-    api_key: SCRAPERAPI_KEY_ENV,
-    url:     targetUrl,
-    render:  "false", // JS render nahi chahiye — HTML already static hai
-  });
-
-  const resp = await fetch(`${SCRAPERAPI_URL}?${params}`, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-      "Accept":     "text/html,application/xhtml+xml,*/*;q=0.8",
-      "Referer":    "https://filmyfly.faith/",
+    // Validate the URL parameter
+    if (!targetUrl) {
+      return new Response(
+        JSON.stringify({ error: 'Missing "url" parameter. Example: ?url=https://xbaaz.com/...' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
     }
-  });
 
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    // Validate that it's a proper URL
+    try {
+      new URL(targetUrl);
+    } catch (_) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid URL provided.' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
-  const html     = await resp.text();
-  const finalUrl = resp.headers.get("X-Final-Url") || targetUrl;
-  return { html, finalUrl };
-}
+    try {
+      // Fetch the target page HTML
+      const response = await fetch(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+      });
 
-// ── Parse helpers ─────────────────────────────────────────────
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
 
-function getTitleSize(html) {
-  const titleM = html.match(/<div[^>]+class=['"]title['"]>([^<]+)<\/div>/);
-  const sizeM  = html.match(/<div[^>]+class=['"]info['"]>Size:\s*([^<]+)<\/div>/);
-  return {
-    title: titleM ? titleM[1].trim() : "",
-    size:  sizeM  ? sizeM[1].trim()  : "",
-  };
-}
+      const html = await response.text();
 
-function extractLinks(html) {
-  const results = [];
-  const seen    = new Set();
-  const re      = /<a\s[^>]*href=['"]([^'"]+)['"][^>]*class=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi;
+      // ----- Extraction logic based on your HTML structure -----
 
-  let m;
-  while ((m = re.exec(html)) !== null) {
-    const url      = m[1].trim();
-    const cls      = m[2].trim();
-    const label    = m[3].replace(/<[^>]+>/g, "").trim();
+      // 1. Extract Title
+      // Looking for: <h1>Sexy Hot Figure Babe Big Cock Fuck Full Video</h1>
+      const titleMatch = html.match(/<h1[^>]*>([^<]*)<\/h1>/i);
+      const title = titleMatch ? titleMatch[1].trim() : 'Title not found';
 
-    if (!url.startsWith("http")) continue;
-    if (seen.has(url)) continue;
+      // 2. Extract Thumbnail (from multiple possible places)
+      let thumbnail = '';
+      
+      // Try meta property="og:image" first (most reliable)
+      const ogImageMatch = html.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']*)["']/i);
+      if (ogImageMatch) {
+        thumbnail = ogImageMatch[1];
+      } else {
+        // Try Twitter card image
+        const twitterImageMatch = html.match(/<meta\s+name=["']twitter:image["']\s+content=["']([^"']*)["']/i);
+        if (twitterImageMatch) {
+          thumbnail = twitterImageMatch[1];
+        } else {
+          // Try post thumbnail from wp-content uploads
+          const thumbMatch = html.match(/https:\/\/xbaaz\.com\/wp-content\/uploads\/[^"'\s]+\.(?:jpg|jpeg|png|gif|webp)/i);
+          if (thumbMatch) {
+            thumbnail = thumbMatch[0];
+          }
+        }
+      }
 
-    // Skip hidden/invisible links
-    if (m[0].includes('display: none') || m[0].includes('visibility: hidden')) continue;
+      // Make thumbnail absolute URL if relative
+      if (thumbnail && !thumbnail.startsWith('http')) {
+        const baseUrl = new URL(targetUrl);
+        thumbnail = new URL(thumbnail, baseUrl.origin).href;
+      }
 
-    seen.add(url);
-    results.push({ label, url, cls });
+      // 3. Extract Direct MP4 URL (from the iframe's src parameter)
+      let mp4Url = '';
+
+      // Pattern to find the iframe src that contains player-x.php
+      const iframeMatch = html.match(/<iframe[^>]*src=["']([^"']*player-x\.php[^"']*)["']/i);
+      if (iframeMatch) {
+        const iframeSrc = iframeMatch[1];
+        // Parse the src URL to get the 'q' parameter
+        const iframeUrl = new URL(iframeSrc, 'https://xbaaz.com');
+        const encodedData = iframeUrl.searchParams.get('q');
+        
+        if (encodedData) {
+          // Decode the Base64 encoded data
+          try {
+            const decodedData = atob(encodedData);
+            // Extract the mp4 URL from the decoded data
+            // Looking for: src="https://upserv.xyz/... .mp4"
+            const mp4Match = decodedData.match(/src=["']([^"']+\.mp4)["']/i);
+            if (mp4Match) {
+              mp4Url = mp4Match[1];
+            }
+          } catch (e) {
+            // If base64 decoding fails, try to find mp4 directly in iframe src
+            const directMp4Match = iframeSrc.match(/https?:\/\/[^"']+\.mp4/i);
+            if (directMp4Match) {
+              mp4Url = directMp4Match[0];
+            }
+          }
+        }
+      }
+
+      // If no mp4 found in iframe, try direct video source
+      if (!mp4Url) {
+        const videoSourceMatch = html.match(/<source\s+src=["']([^"']+\.mp4)["']/i);
+        if (videoSourceMatch) {
+          mp4Url = videoSourceMatch[1];
+        }
+      }
+
+      // Clean and validate the mp4 URL
+      if (mp4Url) {
+        // Ensure it's absolute
+        if (!mp4Url.startsWith('http')) {
+          const baseUrl = new URL(targetUrl);
+          mp4Url = new URL(mp4Url, baseUrl.origin).href;
+        }
+        // Decode URL encoding (if any)
+        mp4Url = decodeURIComponent(mp4Url);
+      }
+
+      // Build the response data
+      const result = {
+        success: true,
+        title: title,
+        thumbnail: thumbnail || null,
+        mp4: mp4Url || null,
+        source_url: targetUrl,
+        scraped_at: new Date().toISOString()
+      };
+
+      // Return JSON response
+      return new Response(
+        JSON.stringify(result, null, 2),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'public, max-age=3600'
+          }
+        }
+      );
+
+    } catch (error) {
+      // Error handling
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: error.message,
+          source_url: targetUrl,
+          timestamp: new Date().toISOString()
+        }),
+        {
+          status: 500,
+          headers: {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*'
+          }
+        }
+      );
+    }
   }
-
-  // Class priority ke hisaab se sort karo
-  results.sort((a, b) => {
-    const ai = BUTTON_PRIORITY.indexOf(a.cls);
-    const bi = BUTTON_PRIORITY.indexOf(b.cls);
-    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
-  });
-
-  return results;
-}
-
-function pickBestLink(links) {
-  if (!links.length) return null;
-
-  // Skip t.me aur login links from priority pick
-  const filtered = links.filter(l => {
-    const lower = l.url.toLowerCase() + l.label.toLowerCase();
-    return !lower.includes("t.me") && !lower.includes("login");
-  });
-
-  if (!filtered.length) return links[0];
-
-  // Label priority ke hisaab se best dhundho
-  for (const keyword of LABEL_PRIORITY) {
-    const found = filtered.find(l => l.label.toLowerCase().includes(keyword));
-    if (found) return found;
-  }
-
-  // Class priority already sorted hai — pehla lelo
-  return filtered[0];
-}
-
-// ── Handlers ──────────────────────────────────────────────────
-
-async function handleFetch(targetUrl) {
-  if (!targetUrl) {
-    return jsonResp({ error: "url parameter required" }, 400);
-  }
-  if (!targetUrl.includes("filesdl.in")) {
-    return jsonResp({ error: "Only filesdl.in URLs allowed" }, 400);
-  }
-
-  let html, finalUrl;
-  try {
-    ({ html, finalUrl } = await scraperFetch(targetUrl));
-  } catch (e) {
-    const status = e.message.startsWith("HTTP") ? parseInt(e.message.split(" ")[1]) : 502;
-    return jsonResp({ error: e.message }, status);
-  }
-
-  const { title, size } = getTitleSize(html);
-  const links           = extractLinks(html);
-
-  if (!links.length) {
-    return jsonResp({ error: "Koi link nahi mila" }, 404);
-  }
-
-  const best = pickBestLink(links);
-
-  // Download link mein token append karo (JS wala kaam hum karenge)
-  let finalDownloadUrl = best.url;
-  if (best.cls === "button2" && best.url.includes("r2.dev")) {
-    const token = Math.floor(1000000000 + Math.random() * 9000000000);
-    finalDownloadUrl = `${best.url}&token=${token}`;
-  }
-
-  return jsonResp({
-    title,
-    size,
-    label: best.label,
-    url:   finalDownloadUrl,
-  });
-}
-
-async function handleDebug(targetUrl) {
-  if (!targetUrl || !targetUrl.includes("filesdl.in")) {
-    return jsonResp({ error: "valid filesdl.in url do" }, 400);
-  }
-
-  let html, finalUrl;
-  try {
-    ({ html, finalUrl } = await scraperFetch(targetUrl));
-  } catch (e) {
-    return jsonResp({ error: e.message }, 502);
-  }
-
-  const { title, size } = getTitleSize(html);
-  const links           = extractLinks(html);
-  const best            = pickBestLink(links);
-
-  return jsonResp({ title, size, best, all_links: links });
-}
-
-// ── Main ──────────────────────────────────────────────────────
-
-async function handleRequest(request) {
-  const url  = new URL(request.url);
-  const path = url.pathname;
-
-  if (path === "/health") {
-    return jsonResp({ status: "ok", service: "filesdl-worker" });
-  }
-
-  const targetUrl = url.searchParams.get("url")?.trim();
-
-  if (path === "/debug") return handleDebug(targetUrl);
-
-  return handleFetch(targetUrl);
-}
-
-function jsonResp(data, status = 200) {
-  return new Response(JSON.stringify(data, null, 2), {
-    status,
-    headers: {
-      "Content-Type":                "application/json",
-      "Access-Control-Allow-Origin": "*",
-    },
-  });
-}
-
-addEventListener("fetch", event => {
-  event.respondWith(handleRequest(event.request));
-});
+};
