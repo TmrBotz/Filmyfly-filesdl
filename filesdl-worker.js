@@ -4,6 +4,7 @@
  * ScraperAPI se HTML fetch karo, <a> tags extract karo
  */
 
+const SCRAPERAPI_KEY_ENV = "2ce2548f2691683b0d0621a837b445bf";
 const SCRAPERAPI_URL = "https://api.scraperapi.com";
 
 const BUTTON_PRIORITY = ["button2", "button", "button1", "button4"];
