@@ -1,88 +1,6 @@
 // Cloudflare Worker with FlareSolverr integration
 // Bypasses Cloudflare protection to scrape video data
 
-export default {
-  async fetch(request, env) {
-    // Handle CORS preflight requests
-    if (request.method === 'OPTIONS') {
-      return new Response(null, {
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type',
-          'Access-Control-Max-Age': '86400',
-        }
-      });
-    }
-
-    const url = new URL(request.url);
-    const targetUrl = url.searchParams.get('url');
-
-    // Validate URL parameter
-    if (!targetUrl) {
-      return createErrorResponse('Missing "url" parameter. Example: ?url=https://xbaaz.com/...', 400);
-    }
-
-    try {
-      // Validate URL format
-      new URL(targetUrl);
-    } catch (_) {
-      return createErrorResponse('Invalid URL format. Please provide a valid URL.', 400);
-    }
-
-    // Check if it's an xbaaz.com URL
-    if (!targetUrl.includes('xbaaz.com')) {
-      return createErrorResponse('This worker only supports xbaaz.com URLs at the moment.', 400);
-    }
-
-    try {
-      // Try to get from cache first (if KV is configured)
-      let cachedData = null;
-      if (env.CACHE) {
-        const cacheKey = `video:${targetUrl}`;
-        cachedData = await env.CACHE.get(cacheKey);
-        if (cachedData) {
-          return new Response(cachedData, {
-            headers: {
-              'Content-Type': 'application/json',
-              'Access-Control-Allow-Origin': '*',
-              'Cache-Control': 'public, max-age=3600',
-              'X-Cache': 'HIT'
-            }
-          });
-        }
-      }
-
-      // Fetch HTML using FlareSolverr
-      const html = await fetchWithFlareSolverr(targetUrl, env);
-
-      // Parse the HTML
-      const result = parseVideoData(html, targetUrl);
-
-      // Cache the result if KV is configured
-      if (env.CACHE && result.success) {
-        await env.CACHE.put(`video:${targetUrl}`, JSON.stringify(result), {
-          expirationTtl: 3600 // 1 hour
-        });
-      }
-
-      // Return success response
-      return new Response(JSON.stringify(result, null, 2), {
-        headers: {
-          'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=3600',
-          'X-Cache': 'MISS'
-        }
-      });
-
-    } catch (error) {
-      console.error('Error:', error.message);
-      return createErrorResponse(error.message, 500);
-    }
-  }
-};
-
 /**
  * Fetch HTML using FlareSolverr to bypass Cloudflare
  */
@@ -314,168 +232,89 @@ function createErrorResponse(message, status = 500) {
       }
     }
   );
-}// Cloudflare Worker script to scrape video data from xbaaz.com
+}
+
+// ============================================
+// ONLY ONE export default statement here
+// ============================================
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    // Handle CORS preflight requests
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+          'Access-Control-Max-Age': '86400',
+        }
+      });
+    }
+
     const url = new URL(request.url);
     const targetUrl = url.searchParams.get('url');
 
-    // Validate the URL parameter
+    // Validate URL parameter
     if (!targetUrl) {
-      return new Response(
-        JSON.stringify({ error: 'Missing "url" parameter. Example: ?url=https://xbaaz.com/...' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
+      return createErrorResponse('Missing "url" parameter. Example: ?url=https://xbaaz.com/...', 400);
     }
 
-    // Validate that it's a proper URL
     try {
+      // Validate URL format
       new URL(targetUrl);
     } catch (_) {
-      return new Response(
-        JSON.stringify({ error: 'Invalid URL provided.' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
+      return createErrorResponse('Invalid URL format. Please provide a valid URL.', 400);
+    }
+
+    // Check if it's an xbaaz.com URL
+    if (!targetUrl.includes('xbaaz.com')) {
+      return createErrorResponse('This worker only supports xbaaz.com URLs at the moment.', 400);
     }
 
     try {
-      // Fetch the target page HTML
-      const response = await fetch(targetUrl, {
+      // Try to get from cache first (if KV is configured)
+      let cachedData = null;
+      if (env.CACHE) {
+        const cacheKey = `video:${targetUrl}`;
+        cachedData = await env.CACHE.get(cacheKey);
+        if (cachedData) {
+          return new Response(cachedData, {
+            headers: {
+              'Content-Type': 'application/json',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'public, max-age=3600',
+              'X-Cache': 'HIT'
+            }
+          });
+        }
+      }
+
+      // Fetch HTML using FlareSolverr
+      const html = await fetchWithFlareSolverr(targetUrl, env);
+
+      // Parse the HTML
+      const result = parseVideoData(html, targetUrl);
+
+      // Cache the result if KV is configured
+      if (env.CACHE && result.success) {
+        await env.CACHE.put(`video:${targetUrl}`, JSON.stringify(result), {
+          expirationTtl: 3600 // 1 hour
+        });
+      }
+
+      // Return success response
+      return new Response(JSON.stringify(result, null, 2), {
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=3600',
+          'X-Cache': 'MISS'
         }
       });
 
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const html = await response.text();
-
-      // ----- Extraction logic based on your HTML structure -----
-
-      // 1. Extract Title
-      // Looking for: <h1>Sexy Hot Figure Babe Big Cock Fuck Full Video</h1>
-      const titleMatch = html.match(/<h1[^>]*>([^<]*)<\/h1>/i);
-      const title = titleMatch ? titleMatch[1].trim() : 'Title not found';
-
-      // 2. Extract Thumbnail (from multiple possible places)
-      let thumbnail = '';
-      
-      // Try meta property="og:image" first (most reliable)
-      const ogImageMatch = html.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']*)["']/i);
-      if (ogImageMatch) {
-        thumbnail = ogImageMatch[1];
-      } else {
-        // Try Twitter card image
-        const twitterImageMatch = html.match(/<meta\s+name=["']twitter:image["']\s+content=["']([^"']*)["']/i);
-        if (twitterImageMatch) {
-          thumbnail = twitterImageMatch[1];
-        } else {
-          // Try post thumbnail from wp-content uploads
-          const thumbMatch = html.match(/https:\/\/xbaaz\.com\/wp-content\/uploads\/[^"'\s]+\.(?:jpg|jpeg|png|gif|webp)/i);
-          if (thumbMatch) {
-            thumbnail = thumbMatch[0];
-          }
-        }
-      }
-
-      // Make thumbnail absolute URL if relative
-      if (thumbnail && !thumbnail.startsWith('http')) {
-        const baseUrl = new URL(targetUrl);
-        thumbnail = new URL(thumbnail, baseUrl.origin).href;
-      }
-
-      // 3. Extract Direct MP4 URL (from the iframe's src parameter)
-      let mp4Url = '';
-
-      // Pattern to find the iframe src that contains player-x.php
-      const iframeMatch = html.match(/<iframe[^>]*src=["']([^"']*player-x\.php[^"']*)["']/i);
-      if (iframeMatch) {
-        const iframeSrc = iframeMatch[1];
-        // Parse the src URL to get the 'q' parameter
-        const iframeUrl = new URL(iframeSrc, 'https://xbaaz.com');
-        const encodedData = iframeUrl.searchParams.get('q');
-        
-        if (encodedData) {
-          // Decode the Base64 encoded data
-          try {
-            const decodedData = atob(encodedData);
-            // Extract the mp4 URL from the decoded data
-            // Looking for: src="https://upserv.xyz/... .mp4"
-            const mp4Match = decodedData.match(/src=["']([^"']+\.mp4)["']/i);
-            if (mp4Match) {
-              mp4Url = mp4Match[1];
-            }
-          } catch (e) {
-            // If base64 decoding fails, try to find mp4 directly in iframe src
-            const directMp4Match = iframeSrc.match(/https?:\/\/[^"']+\.mp4/i);
-            if (directMp4Match) {
-              mp4Url = directMp4Match[0];
-            }
-          }
-        }
-      }
-
-      // If no mp4 found in iframe, try direct video source
-      if (!mp4Url) {
-        const videoSourceMatch = html.match(/<source\s+src=["']([^"']+\.mp4)["']/i);
-        if (videoSourceMatch) {
-          mp4Url = videoSourceMatch[1];
-        }
-      }
-
-      // Clean and validate the mp4 URL
-      if (mp4Url) {
-        // Ensure it's absolute
-        if (!mp4Url.startsWith('http')) {
-          const baseUrl = new URL(targetUrl);
-          mp4Url = new URL(mp4Url, baseUrl.origin).href;
-        }
-        // Decode URL encoding (if any)
-        mp4Url = decodeURIComponent(mp4Url);
-      }
-
-      // Build the response data
-      const result = {
-        success: true,
-        title: title,
-        thumbnail: thumbnail || null,
-        mp4: mp4Url || null,
-        source_url: targetUrl,
-        scraped_at: new Date().toISOString()
-      };
-
-      // Return JSON response
-      return new Response(
-        JSON.stringify(result, null, 2),
-        {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*',
-            'Cache-Control': 'public, max-age=3600'
-          }
-        }
-      );
-
     } catch (error) {
-      // Error handling
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: error.message,
-          source_url: targetUrl,
-          timestamp: new Date().toISOString()
-        }),
-        {
-          status: 500,
-          headers: {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-          }
-        }
-      );
+      console.error('Error:', error.message);
+      return createErrorResponse(error.message, 500);
     }
   }
 };
