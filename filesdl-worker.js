@@ -1,7 +1,7 @@
 // ============================================================
-// LALAMASA.NET SCRAPER - Cloudflare Worker
-// Extracts: Title, Thumbnail, MP4 URL, Source URL
-// No FlareSolverr - Pure direct fetch with smart headers
+// LALAMASA.NET LATEST VIDEOS SCRAPER
+// Extracts: Top 10 latest videos (Title, URL, Thumbnail, Duration)
+// Returns: JSON array with video details
 // ============================================================
 
 export default {
@@ -19,42 +19,8 @@ export default {
     }
 
     const url = new URL(request.url);
-    const targetUrl = url.searchParams.get('url');
-
-    // Validate URL parameter
-    if (!targetUrl) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: 'Missing "url" parameter. Example: ?url=https://lalamasa.net/...'
-        }, null, 2),
-        {
-          status: 400,
-          headers: {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-          }
-        }
-      );
-    }
-
-    try {
-      new URL(targetUrl);
-    } catch (_) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: 'Invalid URL format. Please provide a valid URL.'
-        }, null, 2),
-        {
-          status: 400,
-          headers: {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-          }
-        }
-      );
-    }
+    const targetUrl = url.searchParams.get('url') || 'https://lalamasa.net/';
+    const limit = parseInt(url.searchParams.get('limit')) || 10;
 
     // Only allow lalamasa.net URLs
     if (!targetUrl.includes('lalamasa.net')) {
@@ -74,10 +40,10 @@ export default {
     }
 
     try {
-      // Check cache first (if KV is configured)
+      // Check cache first
       let cachedData = null;
       if (env && env.CACHE) {
-        const cacheKey = `lalamasa:${targetUrl}`;
+        const cacheKey = `lalamasa:latest:${targetUrl}`;
         cachedData = await env.CACHE.get(cacheKey);
         if (cachedData) {
           return new Response(cachedData, {
@@ -91,15 +57,24 @@ export default {
         }
       }
 
-      // Fetch HTML with smart headers
+      // Fetch the homepage HTML
       const html = await fetchWithSmartHeaders(targetUrl);
 
-      // Parse the video data
-      const result = parseVideoData(html, targetUrl);
+      // Parse the latest videos
+      const videos = parseLatestVideos(html, targetUrl, limit);
+
+      // Build response
+      const result = {
+        success: true,
+        total: videos.length,
+        source_url: targetUrl,
+        scraped_at: new Date().toISOString(),
+        videos: videos
+      };
 
       // Cache the result
-      if (env && env.CACHE && result.success) {
-        await env.CACHE.put(`lalamasa:${targetUrl}`, JSON.stringify(result), {
+      if (env && env.CACHE) {
+        await env.CACHE.put(`lalamasa:latest:${targetUrl}`, JSON.stringify(result), {
           expirationTtl: 3600 // 1 hour
         });
       }
@@ -137,17 +112,13 @@ export default {
 };
 
 // ============================================================
-// FETCH WITH SMART HEADERS (No FlareSolverr)
+// FETCH WITH SMART HEADERS
 // ============================================================
 
 async function fetchWithSmartHeaders(targetUrl) {
-  // Try multiple User-Agents
   const userAgents = [
-    // Desktop Chrome
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    // Desktop Firefox
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/121.0',
-    // Mobile Chrome
     'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
   ];
 
@@ -155,8 +126,6 @@ async function fetchWithSmartHeaders(targetUrl) {
 
   for (let i = 0; i < userAgents.length; i++) {
     try {
-      console.log(`🔄 Attempt ${i + 1} with User-Agent: ${userAgents[i].substring(0, 50)}...`);
-
       const response = await fetch(targetUrl, {
         headers: {
           'User-Agent': userAgents[i],
@@ -166,10 +135,6 @@ async function fetchWithSmartHeaders(targetUrl) {
           'DNT': '1',
           'Connection': 'keep-alive',
           'Upgrade-Insecure-Requests': '1',
-          'Sec-Fetch-Dest': 'document',
-          'Sec-Fetch-Mode': 'navigate',
-          'Sec-Fetch-Site': 'none',
-          'Sec-Fetch-User': '?1',
           'Cache-Control': 'max-age=0',
         }
       });
@@ -180,19 +145,14 @@ async function fetchWithSmartHeaders(targetUrl) {
 
       const html = await response.text();
 
-      // Validate we got real content
       if (html && html.length > 1000 && html.includes('lalamasa')) {
         console.log(`✅ Fetch successful! (${html.length} bytes)`);
         return html;
       }
-
-      console.log(`⚠️ Response too small or missing content, trying next...`);
       
     } catch (error) {
       console.log(`❌ Attempt ${i + 1} failed:`, error.message);
       lastError = error;
-      
-      // Wait a bit before retry
       if (i < userAgents.length - 1) {
         await new Promise(resolve => setTimeout(resolve, 500));
       }
@@ -203,180 +163,231 @@ async function fetchWithSmartHeaders(targetUrl) {
 }
 
 // ============================================================
-// VIDEO DATA PARSING (Only Title, Thumbnail, MP4, Source URL)
+// PARSE LATEST VIDEOS FROM HOMEPAGE
 // ============================================================
 
-function parseVideoData(html, sourceUrl) {
-  console.log('🔍 Parsing HTML for video data...');
+function parseLatestVideos(html, sourceUrl, limit) {
+  console.log('🔍 Parsing latest videos from homepage...');
+  
+  const videos = [];
 
-  const result = {
-    success: true,
-    title: extractTitle(html),
-    thumbnail: extractThumbnail(html),
-    mp4_url: extractMp4Url(html),
-    source_url: sourceUrl,
-    scraped_at: new Date().toISOString()
-  };
-
-  console.log(`📝 Extracted: Title="${result.title}"`);
-  console.log(`📝 Extracted: MP4="${result.mp4_url?.substring(0, 60)}..."`);
-  console.log(`📝 Extracted: Thumbnail="${result.thumbnail?.substring(0, 60)}..."`);
-
-  return result;
-}
-
-// ============================================================
-// EXTRACTION FUNCTIONS
-// ============================================================
-
-/**
- * Extract video title
- */
-function extractTitle(html) {
-  const patterns = [
-    // H1 tag (most common)
-    /<h1[^>]*>([^<]*)<\/h1>/i,
-    // og:title
-    /<meta\s+property=["']og:title["']\s+content=["']([^"']*)["']/i,
-    // Twitter title
-    /<meta\s+name=["']twitter:title["']\s+content=["']([^"']*)["']/i,
-    // HTML title
-    /<title>([^<]*)<\/title>/i,
-    // JSON-LD
-    /"name"\s*:\s*"([^"]+)"/i,
-  ];
-
-  for (const pattern of patterns) {
-    const match = html.match(pattern);
-    if (match && match[1].trim()) {
-      let title = match[1].trim();
-      // Clean up common suffixes
-      title = title.replace(/\s*[-|]\s*LaLaMasa\.Net.*$/i, '');
-      title = title.replace(/\s*[-|]\s*Free.*$/i, '');
-      title = title.replace(/\|/g, '').trim();
-      
-      if (title.length > 3) {
-        return title;
-      }
-    }
+  // Strategy 1: Parse from JSON-LD (most reliable)
+  const jsonLdVideos = parseFromJsonLd(html);
+  if (jsonLdVideos.length > 0) {
+    console.log(`✅ Found ${jsonLdVideos.length} videos from JSON-LD`);
+    return jsonLdVideos.slice(0, limit);
   }
 
-  return 'Untitled Video';
-}
-
-/**
- * Extract thumbnail URL
- */
-function extractThumbnail(html) {
-  const patterns = [
-    // og:image
-    /<meta\s+property=["']og:image["']\s+content=["']([^"']*)["']/i,
-    // Twitter image
-    /<meta\s+name=["']twitter:image["']\s+content=["']([^"']*)["']/i,
-    // JSON-LD thumbnailUrl
-    /"thumbnailUrl"\s*:\s*"([^"]+)"/i,
-    // Video poster
-    /poster=["']([^"']*)["']/i,
-    // Any image from cdn.masahub.cc
-    /https:\/\/cdn\.masahub\.cc\/pictures\/[^"'\s]+\.(?:jpg|jpeg|png|gif|webp)/i,
-  ];
-
-  for (const pattern of patterns) {
-    const match = html.match(pattern);
-    if (match) {
-      let url = match[1] || match[0];
-      
-      // Make absolute URL if relative
-      if (url && !url.startsWith('http')) {
-        url = 'https://lalamasa.net' + (url.startsWith('/') ? '' : '/') + url;
-      }
-      
-      // Clean URL
-      url = url.replace(/&amp;/g, '&');
-      
-      return url;
-    }
+  // Strategy 2: Parse from HTML articles
+  const htmlVideos = parseFromHtml(html);
+  if (htmlVideos.length > 0) {
+    console.log(`✅ Found ${htmlVideos.length} videos from HTML`);
+    return htmlVideos.slice(0, limit);
   }
 
-  return null;
+  // Strategy 3: Parse from grid cards
+  const cardVideos = parseFromCards(html);
+  if (cardVideos.length > 0) {
+    console.log(`✅ Found ${cardVideos.length} videos from cards`);
+    return cardVideos.slice(0, limit);
+  }
+
+  console.log('⚠️ No videos found');
+  return videos;
 }
 
-/**
- * Extract direct MP4 video URL
- */
-function extractMp4Url(html) {
-  let mp4Url = null;
+// ============================================================
+// STRATEGY 1: Parse from JSON-LD
+// ============================================================
 
-  // Strategy 1: JSON-LD contentUrl
-  const jsonLdMatch = html.match(/<script[^>]*type=["']application\/ld\+json["']>([\s\S]*?)<\/script>/gi);
-  if (jsonLdMatch) {
-    for (const script of jsonLdMatch) {
-      try {
-        // Remove script tags and get content
-        const content = script.replace(/<[^>]*>/g, '').trim();
-        const data = JSON.parse(content);
-        
-        // Check for contentUrl
-        if (data.contentUrl) {
-          mp4Url = data.contentUrl;
-          console.log('✅ MP4 from JSON-LD contentUrl');
-          return mp4Url;
+function parseFromJsonLd(html) {
+  const videos = [];
+  
+  // Find all JSON-LD scripts
+  const jsonLdMatches = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  
+  if (!jsonLdMatches) return videos;
+
+  for (const script of jsonLdMatches) {
+    try {
+      const content = script.replace(/<[^>]*>/g, '').trim();
+      const data = JSON.parse(content);
+      
+      // Check if it's an ItemList with video items
+      if (data['@type'] === 'ItemList' && data.itemListElement) {
+        for (const item of data.itemListElement) {
+          if (item.url && item.name) {
+            videos.push({
+              title: item.name,
+              url: item.url.startsWith('http') ? item.url : `https://lalamasa.net${item.url}`,
+              thumbnail: null,
+              duration: null,
+              video_id: null
+            });
+          }
         }
-        
-        // Check for url in mainEntity
-        if (data.mainEntity && data.mainEntity.contentUrl) {
-          mp4Url = data.mainEntity.contentUrl;
-          console.log('✅ MP4 from JSON-LD mainEntity');
-          return mp4Url;
-        }
-      } catch (e) {
-        // Continue to next script
       }
+      
+      // If we found videos, stop processing
+      if (videos.length > 0) break;
+      
+    } catch (e) {
+      // Continue to next script
     }
   }
 
-  // Strategy 2: Video source tag
-  const sourceMatch = html.match(/<source\s+src=["']([^"']+\.mp4)["']/i);
-  if (sourceMatch) {
-    mp4Url = sourceMatch[1];
-    console.log('✅ MP4 from video source tag');
-    return mp4Url;
-  }
+  return videos;
+}
 
-  // Strategy 3: Video src attribute
-  const videoSrcMatch = html.match(/<video[^>]*src=["']([^"']+\.mp4)["']/i);
-  if (videoSrcMatch) {
-    mp4Url = videoSrcMatch[1];
-    console.log('✅ MP4 from video src');
-    return mp4Url;
-  }
+// ============================================================
+// STRATEGY 2: Parse from HTML articles
+// ============================================================
 
-  // Strategy 4: Any MP4 URL in the page
-  const anyMp4Match = html.match(/https?:\/\/[^\s"']+\.mp4/i);
-  if (anyMp4Match) {
-    mp4Url = anyMp4Match[0];
-    console.log('✅ MP4 from general pattern');
-    return mp4Url;
+function parseFromHtml(html) {
+  const videos = [];
+  
+  // Find all article cards
+  const articleRegex = /<article[^>]*class=["'][^"']*vcard[^"']*["'][^>]*>([\s\S]*?)<\/article>/gi;
+  let match;
+  
+  while ((match = articleRegex.exec(html)) !== null) {
+    const article = match[1];
+    
+    // Extract title
+    const titleMatch = article.match(/<h3[^>]*class=["'][^"']*vtitle[^"']*["'][^>]*>([^<]*)<\/h3>/i);
+    const title = titleMatch ? titleMatch[1].trim() : null;
+    
+    // Extract URL
+    const urlMatch = article.match(/<a[^>]*href=["']([^"']*)["'][^>]*>/i);
+    const url = urlMatch ? urlMatch[1] : null;
+    
+    // Extract thumbnail
+    const thumbMatch = article.match(/style=["'][^"']*background-image:url\(['"]?([^'"()]*)['"]?\)/i);
+    const thumbnail = thumbMatch ? thumbMatch[1] : null;
+    
+    // Extract duration
+    const durMatch = article.match(/<span[^>]*class=["'][^"']*dur[^"']*["'][^>]*>([^<]*)<\/span>/i);
+    const duration = durMatch ? durMatch[1].trim() : null;
+    
+    // Extract video ID
+    const vidMatch = article.match(/data-vid=["']([^"']*)["']/i);
+    const videoId = vidMatch ? vidMatch[1] : null;
+    
+    if (title && url) {
+      videos.push({
+        title: title,
+        url: url.startsWith('http') ? url : `https://lalamasa.net${url}`,
+        thumbnail: thumbnail || null,
+        duration: duration || null,
+        video_id: videoId || null
+      });
+    }
   }
+  
+  return videos;
+}
 
-  // Strategy 5: MP4 URL from mydown.biz
-  const mydownMatch = html.match(/https?:\/\/[^\s"']*mydown\.biz[^\s"']*\.mp4/i);
-  if (mydownMatch) {
-    mp4Url = mydownMatch[0];
-    console.log('✅ MP4 from mydown.biz');
-    return mp4Url;
+// ============================================================
+// STRATEGY 3: Parse from grid cards
+// ============================================================
+
+function parseFromCards(html) {
+  const videos = [];
+  
+  // Find all video cards in the grid
+  const cardRegex = /<div[^>]*class=["'][^"']*thumb["'][^>]*style=["'][^"']*background-image:url\(['"]?([^'"()]*)['"]?\)[^>]*>([\s\S]*?)<\/div>\s*<div[^>]*class=["'][^"']*vbody["'][^>]*>([\s\S]*?)<\/div>/gi;
+  let match;
+  
+  // Alternative: find by vcard class
+  const vcardRegex = /<article[^>]*class=["'][^"']*vcard[^"']*["'][^>]*data-vid=["']([^"']*)["'][^>]*data-mseen=["']([^"']*)["'][^>]*>([\s\S]*?)<\/article>/gi;
+  
+  while ((match = vcardRegex.exec(html)) !== null) {
+    const videoId = match[1];
+    const mseenId = match[2];
+    const content = match[3];
+    
+    // Extract link and title
+    const linkMatch = content.match(/<a[^>]*href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    
+    const url = linkMatch[1];
+    
+    // Extract title from inside the link
+    const titleMatch = linkMatch[2].match(/<h3[^>]*class=["'][^"']*vtitle[^"']*["'][^>]*>([^<]*)<\/h3>/i);
+    const title = titleMatch ? titleMatch[1].trim() : null;
+    
+    // Extract thumbnail from style
+    const thumbMatch = content.match(/style=["'][^"']*background-image:url\(['"]?([^'"()]*)['"]?\)/i);
+    const thumbnail = thumbMatch ? thumbMatch[1] : null;
+    
+    // Extract duration
+    const durMatch = content.match(/<span[^>]*class=["'][^"']*dur[^"']*["'][^>]*>([^<]*)<\/span>/i);
+    const duration = durMatch ? durMatch[1].trim() : null;
+    
+    if (title && url) {
+      videos.push({
+        title: title,
+        url: url.startsWith('http') ? url : `https://lalamasa.net${url}`,
+        thumbnail: thumbnail || null,
+        duration: duration || null,
+        video_id: videoId || mseenId || null
+      });
+    }
   }
+  
+  return videos;
+}
 
-  // Strategy 6: Check for embed URL with video ID
-  const embedMatch = html.match(/embed\.php\?id=([^"'\s&]+)/i);
-  if (embedMatch) {
-    const videoId = embedMatch[1];
-    // Try to construct video URL
-    const constructedUrl = `https://ser3.mydown.biz/myfiless/id/${videoId}.mp4`;
-    console.log(`✅ Constructed MP4 from embed ID: ${videoId}`);
-    return constructedUrl;
+// ============================================================
+// ALTERNATIVE: Direct card extraction using simpler patterns
+// ============================================================
+
+function parseFromSimplePatterns(html) {
+  const videos = [];
+  
+  // Find all links inside the grid
+  const gridRegex = /<div[^>]*class=["'][^"']*grid["'][^>]*>([\s\S]*?)<\/div>/i;
+  const gridMatch = html.match(gridRegex);
+  
+  if (!gridMatch) return videos;
+  
+  const gridContent = gridMatch[1];
+  
+  // Find all article tags
+  const articleRegex = /<article[^>]*>([\s\S]*?)<\/article>/gi;
+  let match;
+  
+  while ((match = articleRegex.exec(gridContent)) !== null) {
+    const article = match[1];
+    
+    // Extract the link
+    const linkMatch = article.match(/<a[^>]*href=["']([^"']*)["'][^>]*>/i);
+    if (!linkMatch) continue;
+    
+    const url = linkMatch[1];
+    
+    // Extract title
+    const titleMatch = article.match(/<h3[^>]*>([^<]*)<\/h3>/i);
+    const title = titleMatch ? titleMatch[1].trim() : null;
+    
+    // Extract thumbnail
+    const thumbMatch = article.match(/background-image:url\(['"]?([^'"()]*)['"]?\)/i);
+    const thumbnail = thumbMatch ? thumbMatch[1] : null;
+    
+    // Extract duration
+    const durMatch = article.match(/<span[^>]*class=["'][^"']*dur["']>([^<]*)<\/span>/i);
+    const duration = durMatch ? durMatch[1].trim() : null;
+    
+    if (title && url) {
+      videos.push({
+        title: title,
+        url: url.startsWith('http') ? url : `https://lalamasa.net${url}`,
+        thumbnail: thumbnail || null,
+        duration: duration || null,
+        video_id: null
+      });
+    }
   }
-
-  console.log('❌ No MP4 URL found');
-  return null;
+  
+  return videos;
 }
